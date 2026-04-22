@@ -13,6 +13,10 @@ publicDir = "."
 localPort = 3000
 externalPort = 80
 
+[[ports]]
+localPort = 5000
+externalPort = 5000
+
 [workflows]
 runButton = "Project"
 
@@ -30,12 +34,12 @@ name = "Start application"
 author = "agent"
 
 [workflows.workflow.metadata]
-outputType = "console"
+outputType = "webview"
 
 [[workflows.workflow.tasks]]
 task = "shell.exec"
-args = "python3 -m http.server 3000"
-waitForPort = 3000
+args = "python3 -m http.server 5000"
+waitForPort = 5000
 
 [agent]
 expertMode = true
