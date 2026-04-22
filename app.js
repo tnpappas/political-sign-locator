@@ -133,6 +133,8 @@ const placeholderValues = new Set([
   'PASTE_YOUR_APP_ID'
 ]);
 
+let auth;
+
 /* ---------- Config guard ---------- */
 function hasRealFirebaseConfig(config) {
   if (!config) return false;
@@ -150,7 +152,7 @@ if (!hasRealFirebaseConfig(firebaseConfig)) {
 
 /* ---------- Firebase init with offline persistence ---------- */
 const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
+auth = getAuth(app);
 let db;
 try {
   db = initializeFirestore(app, {
@@ -729,7 +731,7 @@ function prettyDate(value) {
 
 function renderProfileSummary() {
   const profile = localState.userProfile;
-  if (!auth.currentUser) { els.profileSummary.textContent = 'Not signed in.'; return; }
+  if (!auth || !auth.currentUser) { els.profileSummary.textContent = 'Not signed in.'; return; }
   if (!profile?.activeCampaignCode) {
     els.profileSummary.textContent = `${auth.currentUser.email} • no campaign joined`;
     return;

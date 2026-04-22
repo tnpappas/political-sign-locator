@@ -36,3 +36,6 @@ outputType = "console"
 task = "shell.exec"
 args = "python3 -m http.server 3000"
 waitForPort = 3000
+
+[agent]
+expertMode = true
