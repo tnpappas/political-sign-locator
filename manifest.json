@@ -1,0 +1,26 @@
+{
+  "name": "Political Sign Locator Pro",
+  "short_name": "Sign Locator",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0c1524",
+  "theme_color": "#123c75",
+  "description": "Track campaign sign placement and removal with GPS and route planning.",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

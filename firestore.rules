@@ -1,0 +1,161 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    /* ---------- helpers ---------- */
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isMember(campaignCode) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/campaigns/$(campaignCode)/members/$(request.auth.uid));
+    }
+
+    function memberRole(campaignCode) {
+      return get(/databases/$(database)/documents/campaigns/$(campaignCode)/members/$(request.auth.uid)).data.role;
+    }
+
+    function isManager(campaignCode) {
+      return isMember(campaignCode) && memberRole(campaignCode) == 'manager';
+    }
+
+    function isCampaignCreator(campaignCode) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/campaigns/$(campaignCode))
+        && get(/databases/$(database)/documents/campaigns/$(campaignCode)).data.createdBy == request.auth.uid;
+    }
+
+    /* ---------- users ---------- */
+    // A user's own profile. Only whitelisted fields are allowed, so a volunteer
+    // cannot stuff a role or arbitrary membership claim into their own doc.
+    match /users/{userId} {
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(
+             ['email','displayName','createdAt','updatedAt','activeCampaignCode','activeCampaignName']
+           );
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow update: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(
+             ['email','displayName','createdAt','updatedAt','activeCampaignCode','activeCampaignName']
+           );
+      allow delete: if signedIn() && request.auth.uid == userId;
+    }
+
+    /* ---------- campaigns ---------- */
+    match /campaigns/{campaignCode} {
+      // Any signed-in user can look up basic campaign info so Join flows work.
+      allow read: if signedIn();
+
+      // Campaign doc is created by the user who will become manager.
+      allow create: if signedIn()
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.campaignCode == campaignCode
+        && request.resource.data.campaignName is string
+        && request.resource.data.campaignName.size() > 0
+        && request.resource.data.campaignName.size() <= 120;
+
+      allow update, delete: if isManager(campaignCode);
+
+      /* ---------- members subcollection ----------
+         This is the source of truth for role. Users cannot self-promote
+         because promotion to 'manager' requires either being the campaign
+         creator (bootstrapping) or being an existing manager.
+      */
+      match /members/{memberId} {
+        allow read: if isMember(campaignCode);
+
+        // Create:
+        //   - As yourself with role 'volunteer', OR
+        //   - As yourself with role 'manager' if you created the campaign (bootstrap), OR
+        //   - Created by an existing manager on behalf of anyone.
+        allow create: if signedIn() && (
+          (
+            request.auth.uid == memberId
+            && request.resource.data.uid == memberId
+            && request.resource.data.role == 'volunteer'
+          )
+          ||
+          (
+            request.auth.uid == memberId
+            && request.resource.data.uid == memberId
+            && request.resource.data.role == 'manager'
+            && isCampaignCreator(campaignCode)
+          )
+          ||
+          isManager(campaignCode)
+        );
+
+        // Update: managers can change anyone. A member can update their own
+        // profile fields (displayName/email) but cannot change their role.
+        allow update: if signedIn() && (
+          isManager(campaignCode)
+          ||
+          (
+            request.auth.uid == memberId
+            && request.resource.data.role == resource.data.role
+            && request.resource.data.uid == resource.data.uid
+          )
+        );
+
+        // Delete: managers can remove anyone; a member can remove themselves
+        // (leave campaign). The last remaining manager should not be allowed
+        // to delete themselves; enforce that client-side for now.
+        allow delete: if isManager(campaignCode)
+          || (signedIn() && request.auth.uid == memberId);
+      }
+
+      /* ---------- signs ---------- */
+      match /signs/{signId} {
+        allow read: if isMember(campaignCode);
+
+        allow create: if isMember(campaignCode)
+          && request.resource.data.campaignCode == campaignCode
+          && request.resource.data.createdByUid == request.auth.uid
+          && request.resource.data.latitude is number
+          && request.resource.data.longitude is number
+          && request.resource.data.latitude >= -90 && request.resource.data.latitude <= 90
+          && request.resource.data.longitude >= -180 && request.resource.data.longitude <= 180
+          && request.resource.data.locationLabel is string
+          && request.resource.data.locationLabel.size() <= 200
+          && (!('notes' in request.resource.data) || request.resource.data.notes.size() <= 1000)
+          && request.resource.data.quantity is number
+          && request.resource.data.quantity >= 1 && request.resource.data.quantity <= 500;
+
+        // Update: manager, OR the sign's creator, OR ANY member but only
+        // changing collection-related fields (so volunteers can check off
+        // someone else's sign as collected without being able to alter it),
+        // OR adding a photoURL/photoPath right after create.
+        allow update: if isMember(campaignCode) && (
+          isManager(campaignCode)
+          ||
+          resource.data.createdByUid == request.auth.uid
+          ||
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+            ['collected','collectedAt','collectedAtClient','collectedBy']
+          )
+        );
+
+        allow delete: if isManager(campaignCode);
+      }
+
+      /* ---------- turfs ---------- */
+      match /turfs/{turfId} {
+        allow read: if isMember(campaignCode);
+        allow create, update: if isManager(campaignCode)
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 80
+          && request.resource.data.team is string
+          && request.resource.data.team.size() > 0
+          && request.resource.data.team.size() <= 80
+          && request.resource.data.coords is list
+          && request.resource.data.coords.size() >= 3
+          && request.resource.data.coords.size() <= 500;
+        allow delete: if isManager(campaignCode);
+      }
+    }
+  }
+}
