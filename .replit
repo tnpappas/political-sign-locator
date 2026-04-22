@@ -1,5 +1,6 @@
 run = "python3 -m http.server ${PORT:-3000} --bind 0.0.0.0"
 entrypoint = "index.html"
+modules = ["python-3.11"]
 
 [nix]
 channel = "stable-24_05"
@@ -11,3 +12,27 @@ publicDir = "."
 [[ports]]
 localPort = 3000
 externalPort = 80
+
+[workflows]
+runButton = "Project"
+
+[[workflows.workflow]]
+name = "Project"
+mode = "parallel"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "Start application"
+
+[[workflows.workflow]]
+name = "Start application"
+author = "agent"
+
+[workflows.workflow.metadata]
+outputType = "console"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "python3 -m http.server 3000"
+waitForPort = 3000
