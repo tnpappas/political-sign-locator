@@ -6,7 +6,7 @@
    - Versioned cache name so old caches are cleaned up on activate.
 */
 
-const CACHE_VERSION = 'v3';
+const CACHE_VERSION = 'v4';
 const CACHE_NAME = `political-sign-locator-${CACHE_VERSION}`;
 const APP_SHELL = [
   './',

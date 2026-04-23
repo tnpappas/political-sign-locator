@@ -197,6 +197,7 @@ code { background: rgba(255,255,255,0.08); padding: 0.12rem 0.3rem; border-radiu
   z-index: 9999;
   backdrop-filter: blur(2px);
 }
+[hidden] { display: none !important; }
 .loading-card {
   background: rgba(18,32,51,0.98);
   border: 1px solid var(--border);
