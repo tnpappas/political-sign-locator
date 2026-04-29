@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Political Sign Locator Pro</title>
+  <meta name="description" content="Track campaign sign placement and removal with GPS and route planning." />
+  <meta name="theme-color" content="#123c75" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.css" />
+  <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand-card">
+        <div class="brand-mark">PS</div>
+        <div>
+          <h1>Sign Locator Pro</h1>
+          <p>Place. Track. Recover.</p>
+        </div>
+        <button id="helpBtn" class="help-btn" aria-label="Open help" title="How to use this app">?</button>
+      </div>
+
+      <section class="panel" id="authPanel">
+        <div class="panel-head"><h2>Account</h2></div>
+        <div class="field-row two-col">
+          <label>Email<input id="email" type="email" autocomplete="email" /></label>
+          <label>Password<input id="password" type="password" autocomplete="current-password" /></label>
+        </div>
+        <div class="field-row two-col">
+          <label>Display name<input id="displayName" type="text" autocomplete="name" /></label>
+          <label>Role (new signup)
+            <select id="userRole">
+              <option value="volunteer">Volunteer</option>
+              <option value="manager">Manager</option>
+            </select>
+          </label>
+        </div>
+        <div class="button-grid auth-actions">
+          <button id="signInBtn" class="primary-btn">Sign In</button>
+          <button id="signUpBtn">Sign Up</button>
+          <button id="resetPasswordBtn">Reset Password</button>
+          <button id="logoutBtn" hidden>Log Out</button>
+        </div>
+        <p id="authStatus" class="tiny-note" role="status" aria-live="polite"></p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Campaign</h2></div>
+        <div class="field-row">
+          <label>Campaign name<input id="campaignName" type="text" placeholder="Payne for Council 2026" /></label>
+          <label>Campaign code<input id="campaignCode" type="text" placeholder="payne-2026" /></label>
+        </div>
+        <div class="button-grid">
+          <button id="createCampaignBtn" class="primary-btn">Create Campaign</button>
+          <button id="joinCampaignBtn">Join Campaign</button>
+          <button id="leaveCampaignBtn">Leave</button>
+        </div>
+        <p id="profileSummary" class="tiny-note" role="status" aria-live="polite">Not signed in.</p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Add a Sign</h2></div>
+        <div class="field-row two-col">
+          <label>Type
+            <select id="signType">
+              <option>Yard Sign</option>
+              <option>Large Roadside</option>
+              <option>Banner</option>
+              <option>Bandit Sign</option>
+              <option>A-Frame</option>
+            </select>
+          </label>
+          <label>Quantity<input id="quantity" type="number" min="1" value="1" /></label>
+        </div>
+        <div class="field-row two-col">
+          <label>Assigned team<input id="assignedTeam" type="text" placeholder="North Route" /></label>
+          <label>Location label<input id="locationLabel" type="text" placeholder="Main &amp; Oak" /></label>
+        </div>
+        <div class="field-row two-col">
+          <label>Latitude<input id="latitude" type="number" step="any" /></label>
+          <label>Longitude<input id="longitude" type="number" step="any" /></label>
+        </div>
+        <div class="field-row two-col">
+          <label>Permission
+            <select id="permissionStatus">
+              <option>Confirmed</option>
+              <option>Pending</option>
+              <option>Public Right-of-Way</option>
+              <option>Unknown</option>
+            </select>
+          </label>
+          <label>Priority
+            <select id="priority">
+              <option>Normal</option>
+              <option>High</option>
+              <option>Urgent</option>
+            </select>
+          </label>
+        </div>
+        <label>Notes<textarea id="notes" rows="2" placeholder="Anything worth remembering at pickup."></textarea></label>
+        <label>Photo (optional)
+          <input type="file" id="signPhoto" accept="image/*" capture="environment" />
+        </label>
+        <div id="photoPreviewWrap" class="photo-preview-wrap" hidden>
+          <img id="photoPreview" class="photo-preview" alt="Photo preview" />
+          <button type="button" id="removePhotoBtn" class="tiny-btn">Remove photo</button>
+        </div>
+        <div class="button-grid">
+          <button id="useGpsBtn">Use GPS</button>
+          <button id="addSignBtn" class="primary-btn">Add Sign</button>
+        </div>
+        <p id="formStatus" class="tiny-note" role="status" aria-live="polite"></p>
+      </section>
+
+      <section class="panel" id="turfPanel" hidden>
+        <div class="panel-head"><h2>Turf Zones</h2></div>
+        <p class="tiny-note">Draw zones on the map and assign them to a team. Signs placed inside a zone auto-fill the team.</p>
+        <div class="button-grid">
+          <button id="drawTurfBtn" class="primary-btn">Draw New Turf</button>
+        </div>
+        <div id="turfList" class="turf-list empty-state">No turfs yet.</div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Tools</h2></div>
+        <div class="button-grid">
+          <button id="optimizeBtn">Optimize Route</button>
+          <button id="bulkImportBtn">Bulk Import</button>
+          <button id="exportCsvBtn">Export CSV</button>
+          <button id="exportBtn">Export JSON</button>
+          <button id="refreshBtn">Refresh</button>
+          <button id="seedBtn">Load Demo Signs</button>
+          <button id="clearBtn" class="danger-btn">Clear All Signs</button>
+          <button id="installBtn" hidden>Install App</button>
+        </div>
+      </section>
+    </aside>
+
+    <main class="main-content">
+      <div class="topbar">
+        <div>
+          <h2>Live Dashboard</h2>
+          <p id="mobileProgressSummary" class="tiny-note">0 of 0 recovered</p>
+        </div>
+        <div class="topbar-actions">
+          <span class="badge" id="routeDistanceBadge">0 mi</span>
+          <input id="searchInput" type="search" placeholder="Search signs, teams, notes..." />
+        </div>
+      </div>
+
+      <div class="hero-grid">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Field Map</h2>
+            <div class="legend">
+              <span><span class="dot placed"></span>Placed</span>
+              <span><span class="dot urgent"></span>Urgent</span>
+              <span><span class="dot collected"></span>Collected</span>
+            </div>
+          </div>
+          <div id="mapCanvas" class="map-canvas" role="region" aria-label="Sign map"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head"><h2>At a Glance</h2></div>
+          <div id="statsGrid" class="stats-grid"></div>
+          <div class="panel-head" style="margin-top:1rem"><h2>Pickup Route</h2></div>
+          <div id="routeList" class="route-list empty-state">No route built yet.</div>
+          <p id="mobileRouteSummary" class="tiny-note">No assignments yet.</p>
+        </section>
+      </div>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Sign Records</h2></div>
+        <div id="signList" class="sign-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <div id="loadingOverlay" class="loading-overlay" hidden>
+    <div class="loading-card"><div class="spinner"></div><span id="loadingLabel">Working...</span></div>
+  </div>
+
+  <div id="photoLightbox" class="lightbox" hidden>
+    <button class="lightbox-close" id="photoLightboxClose" aria-label="Close">&times;</button>
+    <img id="photoLightboxImg" alt="Sign photo" />
+  </div>
+
+  <!-- Bulk Import Modal -->
+  <div id="bulkImportModal" class="modal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>Bulk Import Signs</h2>
+        <button class="modal-close" id="bulkImportClose" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="tiny-note">Paste a list of addresses (one per line) or a full CSV. Addresses will be looked up automatically — about one per second to respect the geocoding service. For 50 addresses, expect about a minute.</p>
+        <details class="help-inline">
+          <summary>CSV format examples</summary>
+          <p><strong>Simplest — one address per line:</strong></p>
+          <pre>123 Main St, Norfolk VA
+456 Oak Ave, Virginia Beach VA
+789 Pine Rd, Chesapeake VA</pre>
+          <p><strong>Full CSV with headers (use these column names):</strong></p>
+          <pre>address,team,quantity,priority,permission,notes
+123 Main St Norfolk VA,North Route,3,Normal,Confirmed,Front lawn
+456 Oak Ave Virginia Beach VA,South Route,1,Urgent,Pending,Confirm with owner</pre>
+          <p><strong>Available column names:</strong> <code>address</code> (required), <code>team</code>, <code>quantity</code>, <code>priority</code> (Normal/High/Urgent), <code>permission</code> (Confirmed/Pending/Public Right-of-Way/Unknown), <code>type</code> (Yard Sign/Large Roadside/Banner/Bandit Sign/A-Frame), <code>notes</code>, <code>label</code>.</p>
+        </details>
+        <label>Paste CSV here<textarea id="bulkImportText" rows="10" placeholder="123 Main St, Norfolk VA&#10;456 Oak Ave, Virginia Beach VA"></textarea></label>
+        <div class="field-row two-col">
+          <label>Default team (used if not in CSV)<input id="bulkDefaultTeam" type="text" placeholder="Unassigned" /></label>
+          <label>Default priority
+            <select id="bulkDefaultPriority">
+              <option>Normal</option>
+              <option>High</option>
+              <option>Urgent</option>
+            </select>
+          </label>
+        </div>
+        <div id="bulkImportProgress" class="bulk-progress" hidden>
+          <div class="progress-bar"><div id="bulkProgressFill" class="progress-fill"></div></div>
+          <p id="bulkProgressLabel" class="tiny-note">Geocoding...</p>
+        </div>
+        <div id="bulkImportResults" class="bulk-results" hidden></div>
+        <div class="button-grid">
+          <button id="bulkImportRunBtn" class="primary-btn">Geocode &amp; Import</button>
+          <button id="bulkImportCancelBtn">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Help / Knowledge Base Modal -->
+  <div id="helpModal" class="modal" hidden>
+    <div class="modal-card modal-card-lg">
+      <div class="modal-head">
+        <h2>How to Use Sign Locator Pro</h2>
+        <button class="modal-close" id="helpClose" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body help-body-wrap">
+        <div class="help-search-row">
+          <input id="helpSearch" type="search" placeholder="Search topics — try 'photo', 'sign up', 'route', 'manager'..." />
+          <span id="helpSearchCount" class="tiny-note"></span>
+        </div>
+        <div id="helpContent" class="help-content"></div>
+      </div>
+    </div>
+  </div>
+
+  <template id="signCardTemplate">
+    <div class="sign-card">
+      <div class="sign-card-head">
+        <div>
+          <h3 class="sign-title"></h3>
+          <p class="sign-subtitle"></p>
+        </div>
+        <span class="status-pill"></span>
+      </div>
+      <div class="sign-photo-wrap" hidden>
+        <img class="sign-photo-thumb" alt="Sign photo" />
+      </div>
+      <p class="sign-meta"></p>
+      <p class="sign-notes"></p>
+      <div class="sign-actions"></div>
+    </div>
+  </template>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

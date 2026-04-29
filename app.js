@@ -56,6 +56,8 @@ const els = {
   addSignBtn: document.getElementById('addSignBtn'),
   optimizeBtn: document.getElementById('optimizeBtn'),
   exportBtn: document.getElementById('exportBtn'),
+  exportCsvBtn: document.getElementById('exportCsvBtn'),
+  bulkImportBtn: document.getElementById('bulkImportBtn'),
   refreshBtn: document.getElementById('refreshBtn'),
   installBtn: document.getElementById('installBtn'),
   statsGrid: document.getElementById('statsGrid'),
@@ -91,7 +93,26 @@ const els = {
   drawTurfBtn: document.getElementById('drawTurfBtn'),
   photoLightbox: document.getElementById('photoLightbox'),
   photoLightboxImg: document.getElementById('photoLightboxImg'),
-  photoLightboxClose: document.getElementById('photoLightboxClose')
+  photoLightboxClose: document.getElementById('photoLightboxClose'),
+  // Bulk import modal
+  bulkImportModal: document.getElementById('bulkImportModal'),
+  bulkImportClose: document.getElementById('bulkImportClose'),
+  bulkImportText: document.getElementById('bulkImportText'),
+  bulkDefaultTeam: document.getElementById('bulkDefaultTeam'),
+  bulkDefaultPriority: document.getElementById('bulkDefaultPriority'),
+  bulkImportRunBtn: document.getElementById('bulkImportRunBtn'),
+  bulkImportCancelBtn: document.getElementById('bulkImportCancelBtn'),
+  bulkImportProgress: document.getElementById('bulkImportProgress'),
+  bulkProgressFill: document.getElementById('bulkProgressFill'),
+  bulkProgressLabel: document.getElementById('bulkProgressLabel'),
+  bulkImportResults: document.getElementById('bulkImportResults'),
+  // Help modal
+  helpBtn: document.getElementById('helpBtn'),
+  helpModal: document.getElementById('helpModal'),
+  helpClose: document.getElementById('helpClose'),
+  helpSearch: document.getElementById('helpSearch'),
+  helpSearchCount: document.getElementById('helpSearchCount'),
+  helpContent: document.getElementById('helpContent')
 };
 
 /* ---------- State ---------- */
@@ -114,7 +135,8 @@ const localState = {
   hasFitToSigns: false,
   turfs: [],
   pendingPhoto: null,
-  activeDrawer: null
+  activeDrawer: null,
+  bulkImportCancel: false
 };
 
 const DEMO_SIGNS = [
@@ -133,9 +155,6 @@ const placeholderValues = new Set([
   'PASTE_YOUR_APP_ID'
 ]);
 
-let auth;
-
-/* ---------- Config guard ---------- */
 function hasRealFirebaseConfig(config) {
   if (!config) return false;
   return ['apiKey','authDomain','projectId','appId'].every(k =>
@@ -143,26 +162,24 @@ function hasRealFirebaseConfig(config) {
   );
 }
 
-if (!hasRealFirebaseConfig(firebaseConfig)) {
+/* ---------- Firebase init (guarded — no throw) ---------- */
+let app, auth, db, storage;
+if (hasRealFirebaseConfig(firebaseConfig)) {
+  app = initializeApp(firebaseConfig);
+  auth = getAuth(app);
+  try {
+    db = initializeFirestore(app, {
+      localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+    });
+  } catch (err) {
+    console.warn('Persistent cache unavailable, falling back to memory:', err);
+    db = initializeFirestore(app, {});
+  }
+  storage = getStorage(app);
+} else {
   setAuthStatus('Paste your Firebase project values into firebase-config.js to start using the app.');
   disableInteractiveActions(true);
-  renderAll();
-  throw new Error('Firebase config placeholders detected.');
 }
-
-/* ---------- Firebase init with offline persistence ---------- */
-const app = initializeApp(firebaseConfig);
-auth = getAuth(app);
-let db;
-try {
-  db = initializeFirestore(app, {
-    localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
-  });
-} catch (err) {
-  console.warn('Persistent cache unavailable, falling back to memory:', err);
-  db = initializeFirestore(app, {});
-}
-const storage = getStorage(app);
 
 /* ---------- Helpers ---------- */
 function setAuthStatus(message) { if (els.authStatus) els.authStatus.textContent = message; }
@@ -173,6 +190,7 @@ function disableInteractiveActions(disabled) {
     els.signInBtn, els.signUpBtn, els.resetPasswordBtn, els.logoutBtn,
     els.createCampaignBtn, els.joinCampaignBtn, els.leaveCampaignBtn,
     els.useGpsBtn, els.addSignBtn, els.optimizeBtn, els.exportBtn,
+    els.exportCsvBtn, els.bulkImportBtn,
     els.refreshBtn, els.seedBtn, els.clearBtn
   ].forEach(el => { if (el) el.disabled = disabled; });
 }
@@ -211,8 +229,12 @@ function friendlyError(err) {
 }
 
 async function ensureUserSignedIn() {
-  if (!auth.currentUser) throw new Error('Please sign in first.');
+  if (!auth || !auth.currentUser) throw new Error('Please sign in first.');
   return auth.currentUser;
+}
+
+function escapeHtml(str) {
+  return String(str ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 }
 
 /* ---------- Photo handling ---------- */
@@ -223,8 +245,7 @@ async function compressImage(file, maxDim = 1280, quality = 0.8) {
     const w = Math.max(1, Math.round(bitmap.width * scale));
     const h = Math.max(1, Math.round(bitmap.height * scale));
     const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
+    canvas.width = w; canvas.height = h;
     canvas.getContext('2d').drawImage(bitmap, 0, 0, w, h);
     return await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
   } catch (err) {
@@ -264,7 +285,7 @@ async function uploadSignPhoto(campaignCode, signId, blob) {
 
 async function deleteSignPhoto(path) {
   if (!path) return;
-  try { await deleteObject(storageRef(storage, path)); } catch (_) { /* best-effort */ }
+  try { await deleteObject(storageRef(storage, path)); } catch (_) {}
 }
 
 function openLightbox(url) {
@@ -281,6 +302,7 @@ function closeLightbox() {
 /* ---------- Auth ---------- */
 async function signUp() {
   try {
+    if (!auth) throw new Error('Firebase is not configured.');
     const email = els.email.value.trim();
     const password = els.password.value;
     const name = els.displayName.value.trim();
@@ -299,35 +321,32 @@ async function signUp() {
       try { await sendEmailVerification(cred.user); } catch (_) {}
     });
     setAuthStatus('Account created. Check your email to verify, then create or join a campaign.');
-  } catch (error) {
-    setAuthStatus(friendlyError(error));
-  }
+  } catch (error) { setAuthStatus(friendlyError(error)); }
 }
 
 async function signIn() {
   try {
+    if (!auth) throw new Error('Firebase is not configured.');
     const email = els.email.value.trim();
     const password = els.password.value;
     if (!email || !password) throw new Error('Enter your email and password.');
     await withLoading('Signing in...', () => signInWithEmailAndPassword(auth, email, password));
     setAuthStatus('Signed in.');
-  } catch (error) {
-    setAuthStatus(friendlyError(error));
-  }
+  } catch (error) { setAuthStatus(friendlyError(error)); }
 }
 
 async function resetPassword() {
   try {
+    if (!auth) throw new Error('Firebase is not configured.');
     const email = els.email.value.trim();
     if (!email) throw new Error('Enter your email above first.');
     await withLoading('Sending reset email...', () => sendPasswordResetEmail(auth, email));
     setAuthStatus('Password reset email sent. Check your inbox.');
-  } catch (error) {
-    setAuthStatus(friendlyError(error));
-  }
+  } catch (error) { setAuthStatus(friendlyError(error)); }
 }
 
 async function logOut() {
+  if (!auth) return;
   await signOut(auth);
   setAuthStatus('Signed out.');
 }
@@ -347,7 +366,7 @@ async function upsertUserProfile(extra = {}) {
   }
 }
 
-/* ---------- Campaigns (members subcollection model) ---------- */
+/* ---------- Campaigns ---------- */
 async function createCampaign() {
   try {
     const user = await ensureUserSignedIn();
@@ -358,7 +377,6 @@ async function createCampaign() {
       const campaignRef = doc(db, 'campaigns', campaignCode);
       const existing = await getDoc(campaignRef);
       if (existing.exists()) throw new Error('That campaign code already exists. Use Join Campaign instead.');
-      // Create campaign doc first (rules require createdBy == auth.uid).
       await setDoc(campaignRef, {
         campaignCode,
         campaignName,
@@ -367,7 +385,6 @@ async function createCampaign() {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
-      // Creator adds themselves as a manager member.
       await setDoc(doc(db, 'campaigns', campaignCode, 'members', user.uid), {
         uid: user.uid,
         email: user.email,
@@ -378,9 +395,7 @@ async function createCampaign() {
       await upsertUserProfile({ activeCampaignCode: campaignCode, activeCampaignName: campaignName });
     });
     setAuthStatus(`Campaign "${campaignName}" created. You are the manager.`);
-  } catch (error) {
-    setAuthStatus(friendlyError(error));
-  }
+  } catch (error) { setAuthStatus(friendlyError(error)); }
 }
 
 async function joinCampaign() {
@@ -393,7 +408,6 @@ async function joinCampaign() {
       const campaignSnap = await getDoc(campaignRef);
       if (!campaignSnap.exists()) throw new Error('Campaign code not found.');
       const campaign = campaignSnap.data();
-      // Volunteers self-register; managers are promoted by existing managers, not here.
       await setDoc(doc(db, 'campaigns', campaignCode, 'members', user.uid), {
         uid: user.uid,
         email: user.email,
@@ -404,9 +418,7 @@ async function joinCampaign() {
       await upsertUserProfile({ activeCampaignCode: campaignCode, activeCampaignName: campaign.campaignName });
     });
     setAuthStatus('Joined campaign.');
-  } catch (error) {
-    setAuthStatus(friendlyError(error));
-  }
+  } catch (error) { setAuthStatus(friendlyError(error)); }
 }
 
 async function leaveCampaign() {
@@ -420,12 +432,10 @@ async function leaveCampaign() {
       await upsertUserProfile({ activeCampaignCode: null, activeCampaignName: null });
     });
     setAuthStatus('Left campaign.');
-  } catch (error) {
-    setAuthStatus(friendlyError(error));
-  }
+  } catch (error) { setAuthStatus(friendlyError(error)); }
 }
 
-/* ---------- Profile + subscriptions ---------- */
+/* ---------- Subscriptions ---------- */
 function unsubAll() {
   [localState.unsubscribeSigns, localState.unsubscribeProfile, localState.unsubscribeMembership, localState.unsubscribeTurfs]
     .forEach(fn => { try { fn && fn(); } catch (_) {} });
@@ -528,15 +538,12 @@ async function addSign() {
     const lng = Number(els.longitude.value);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw new Error('Latitude and longitude are required.');
     if (lat < -90 || lat > 90 || lng < -180 || lng > 180) throw new Error('Coordinates out of range.');
-
-    // Auto-assign turf team if the user didn't specify one.
     let team = els.assignedTeam.value.trim();
     if (!team) {
       const turf = findTurfForPoint(lat, lng);
       if (turf) team = turf.team;
     }
     team = team || 'Unassigned';
-
     const newDocRef = await withLoading('Saving sign...', () => addDoc(collection(db, 'campaigns', code, 'signs'), {
       campaignCode: code,
       campaignName: localState.userProfile.activeCampaignName || '',
@@ -560,7 +567,6 @@ async function addSign() {
       photoURL: null,
       photoPath: null
     }));
-
     if (localState.pendingPhoto) {
       try {
         const { url, path } = await withLoading('Uploading photo...', () => uploadSignPhoto(code, newDocRef.id, localState.pendingPhoto));
@@ -572,13 +578,10 @@ async function addSign() {
         return;
       }
     }
-
     removePendingPhoto();
     resetForm();
     setFormStatus('Sign saved.');
-  } catch (error) {
-    setFormStatus(friendlyError(error));
-  }
+  } catch (error) { setFormStatus(friendlyError(error)); }
 }
 
 async function markCollected(id) {
@@ -599,10 +602,7 @@ async function restoreSign(id) {
     const code = localState.userProfile?.activeCampaignCode;
     if (!code) throw new Error('No campaign selected.');
     await updateDoc(doc(db, 'campaigns', code, 'signs', id), {
-      collected: false,
-      collectedAt: null,
-      collectedAtClient: null,
-      collectedBy: null
+      collected: false, collectedAt: null, collectedAtClient: null, collectedBy: null
     });
   } catch (error) { setFormStatus(friendlyError(error)); }
 }
@@ -631,6 +631,7 @@ function resetForm() {
   els.priority.value = 'Normal';
 }
 
+/* ---------- JSON / CSV export ---------- */
 function exportData() {
   const payload = {
     exportedAt: new Date().toISOString(),
@@ -648,6 +649,56 @@ function exportData() {
   URL.revokeObjectURL(link.href);
 }
 
+function csvEscape(value) {
+  const s = String(value ?? '');
+  if (/[,"\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+function formatDateForCsv(value) {
+  if (!value) return '';
+  if (typeof value === 'object' && typeof value.toDate === 'function') return value.toDate().toISOString();
+  const d = new Date(value);
+  return isNaN(d) ? '' : d.toISOString();
+}
+
+function exportCsv() {
+  if (!localState.signs.length) {
+    setFormStatus('No signs to export yet.');
+    return;
+  }
+  const headers = [
+    'location_label','sign_type','quantity','team','priority','permission',
+    'latitude','longitude','status','placed_by','placed_at',
+    'collected_by','collected_at','notes','photo_url'
+  ];
+  const rows = localState.signs.map(s => [
+    s.locationLabel || '',
+    s.signType || '',
+    s.quantity ?? '',
+    s.assignedTeam || '',
+    s.priority || '',
+    s.permissionStatus || '',
+    s.latitude ?? '',
+    s.longitude ?? '',
+    s.collected ? 'Collected' : 'Out',
+    s.placedBy || '',
+    formatDateForCsv(s.placedAt || s.placedAtClient),
+    s.collectedBy || '',
+    formatDateForCsv(s.collectedAt || s.collectedAtClient),
+    s.notes || '',
+    s.photoURL || ''
+  ]);
+  const csv = [headers, ...rows].map(r => r.map(csvEscape).join(',')).join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = `${localState.userProfile?.activeCampaignCode || 'campaign'}-signs.csv`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+  setFormStatus(`Exported ${rows.length} sign${rows.length === 1 ? '' : 's'} to CSV.`);
+}
+
 async function seedDemoSigns() {
   try {
     const user = await ensureUserSignedIn();
@@ -658,17 +709,13 @@ async function seedDemoSigns() {
       DEMO_SIGNS.forEach(sign => {
         const ref = doc(collection(db, 'campaigns', code, 'signs'));
         batch.set(ref, {
-          ...sign,
-          campaignCode: code,
+          ...sign, campaignCode: code,
           campaignName: localState.userProfile.activeCampaignName || '',
           placedAt: serverTimestamp(),
           placedAtClient: Date.now() - Math.round(Math.random() * 86400000),
           placedBy: localState.membership?.displayName || user.email,
           createdByUid: user.uid,
-          collected: false,
-          collectedAt: null,
-          collectedAtClient: null,
-          collectedBy: null
+          collected: false, collectedAt: null, collectedAtClient: null, collectedBy: null
         });
       });
       await batch.commit();
@@ -685,7 +732,6 @@ async function clearCampaignSigns() {
     if (!confirm('Delete ALL signs for this campaign? This cannot be undone.')) return;
     await withLoading('Clearing...', async () => {
       const snapshot = await getDocs(collection(db, 'campaigns', code, 'signs'));
-      // Best-effort photo cleanup first.
       await Promise.allSettled(snapshot.docs.map(d => {
         const path = d.data().photoPath;
         return path ? deleteSignPhoto(path) : null;
@@ -694,11 +740,216 @@ async function clearCampaignSigns() {
       snapshot.docs.forEach(item => batch.delete(item.ref));
       await batch.commit();
     });
-    localState.route = [];
-    localState.routeDistanceMiles = 0;
+    localState.route = []; localState.routeDistanceMiles = 0;
     setFormStatus('All signs cleared.');
   } catch (error) { setFormStatus(friendlyError(error)); }
 }
+
+/* ---------- Bulk Import (paste CSV, geocode via Nominatim, batch save) ---------- */
+
+function parseCsv(text) {
+  // Returns { rows: [{address, team, ...}], errors: [...] }
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (!lines.length) return { rows: [], errors: ['No content to import.'] };
+  const firstLine = lines[0].toLowerCase();
+  const looksLikeHeader = /address|street|location|zip/.test(firstLine) && lines[0].includes(',');
+  let headers, rowLines;
+  if (looksLikeHeader) {
+    headers = splitCsvLine(lines[0]).map(h => h.toLowerCase().trim());
+    rowLines = lines.slice(1);
+  } else {
+    headers = ['address'];
+    rowLines = lines;
+  }
+  const rows = rowLines.map((line, idx) => {
+    const values = headers.length === 1 ? [line] : splitCsvLine(line);
+    const obj = { _line: idx + (looksLikeHeader ? 2 : 1) };
+    headers.forEach((h, i) => { obj[h] = (values[i] || '').trim(); });
+    return obj;
+  });
+  return { rows, errors: [] };
+}
+
+function splitCsvLine(line) {
+  const out = [];
+  let cur = '', inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === '"') {
+      if (inQuotes && line[i + 1] === '"') { cur += '"'; i++; }
+      else inQuotes = !inQuotes;
+    } else if (c === ',' && !inQuotes) {
+      out.push(cur); cur = '';
+    } else {
+      cur += c;
+    }
+  }
+  out.push(cur);
+  return out;
+}
+
+async function geocodeAddress(address) {
+  // Uses OpenStreetMap Nominatim. Free, no key, but please respect 1 req/sec.
+  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(address)}`;
+  const resp = await fetch(url, {
+    headers: { 'Accept-Language': 'en' }
+  });
+  if (!resp.ok) throw new Error(`Geocode HTTP ${resp.status}`);
+  const data = await resp.json();
+  if (!Array.isArray(data) || !data.length) return null;
+  return {
+    latitude: parseFloat(data[0].lat),
+    longitude: parseFloat(data[0].lon),
+    displayName: data[0].display_name
+  };
+}
+
+function openBulkImport() {
+  if (!localState.userProfile?.activeCampaignCode) {
+    setFormStatus('Create or join a campaign first.');
+    return;
+  }
+  els.bulkImportText.value = '';
+  els.bulkDefaultTeam.value = '';
+  els.bulkDefaultPriority.value = 'Normal';
+  els.bulkImportProgress.hidden = true;
+  els.bulkImportResults.hidden = true;
+  els.bulkImportResults.innerHTML = '';
+  els.bulkProgressFill.style.width = '0%';
+  els.bulkImportRunBtn.disabled = false;
+  els.bulkImportRunBtn.textContent = 'Geocode & Import';
+  localState.bulkImportCancel = false;
+  els.bulkImportModal.hidden = false;
+  els.bulkImportText.focus();
+}
+
+function closeBulkImport() {
+  els.bulkImportModal.hidden = true;
+  localState.bulkImportCancel = true;
+}
+
+async function runBulkImport() {
+  try {
+    const user = await ensureUserSignedIn();
+    const code = localState.userProfile?.activeCampaignCode;
+    if (!code) throw new Error('No campaign selected.');
+    const text = els.bulkImportText.value;
+    const { rows, errors } = parseCsv(text);
+    if (errors.length) { alert(errors.join('\n')); return; }
+    if (!rows.length) { alert('No rows to import.'); return; }
+    if (rows.length > 200) {
+      if (!confirm(`You're about to import ${rows.length} rows. Geocoding takes ~1 second each. Continue?`)) return;
+    }
+
+    const defaultTeam = els.bulkDefaultTeam.value.trim() || 'Unassigned';
+    const defaultPriority = els.bulkDefaultPriority.value || 'Normal';
+
+    els.bulkImportProgress.hidden = false;
+    els.bulkImportResults.hidden = false;
+    els.bulkImportResults.innerHTML = '';
+    els.bulkImportRunBtn.disabled = true;
+    els.bulkImportRunBtn.textContent = 'Importing...';
+    localState.bulkImportCancel = false;
+
+    const results = [];
+    for (let i = 0; i < rows.length; i++) {
+      if (localState.bulkImportCancel) {
+        appendBulkRow({ address: '(cancelled)', status: 'fail', detail: 'Import cancelled by user.' });
+        break;
+      }
+      const row = rows[i];
+      const address = (row.address || row.location || row.street || '').trim();
+      if (!address) {
+        appendBulkRow({ address: `Line ${row._line}`, status: 'fail', detail: 'Missing address column.' });
+        results.push(null);
+      } else {
+        try {
+          const geo = await geocodeAddress(address);
+          if (!geo) {
+            appendBulkRow({ address, status: 'fail', detail: 'Address not found.' });
+            results.push(null);
+          } else {
+            results.push({ row, geo, address });
+            appendBulkRow({ address, status: 'ok', detail: geo.displayName });
+          }
+        } catch (err) {
+          appendBulkRow({ address, status: 'fail', detail: friendlyError(err) });
+          results.push(null);
+        }
+      }
+      const pct = Math.round(((i + 1) / rows.length) * 100);
+      els.bulkProgressFill.style.width = `${pct}%`;
+      els.bulkProgressLabel.textContent = `Geocoded ${i + 1} of ${rows.length} (${pct}%)`;
+      // Respect Nominatim's 1 req/sec rate limit. Sleep 1100ms between requests.
+      if (i < rows.length - 1) await sleep(1100);
+    }
+
+    const successful = results.filter(Boolean);
+    if (!successful.length) {
+      els.bulkImportRunBtn.disabled = false;
+      els.bulkImportRunBtn.textContent = 'Geocode & Import';
+      els.bulkProgressLabel.textContent = 'No valid addresses to import.';
+      return;
+    }
+
+    els.bulkProgressLabel.textContent = `Saving ${successful.length} sign${successful.length === 1 ? '' : 's'} to Firebase...`;
+
+    // Firestore batches max 500 writes; chunk if needed.
+    for (let chunkStart = 0; chunkStart < successful.length; chunkStart += 400) {
+      const chunk = successful.slice(chunkStart, chunkStart + 400);
+      const batch = writeBatch(db);
+      chunk.forEach(({ row, geo, address }) => {
+        const ref = doc(collection(db, 'campaigns', code, 'signs'));
+        const turf = findTurfForPoint(geo.latitude, geo.longitude);
+        const team = (row.team || row.assigned_team || '').trim() || (turf ? turf.team : defaultTeam);
+        batch.set(ref, {
+          campaignCode: code,
+          campaignName: localState.userProfile.activeCampaignName || '',
+          signType: (row.type || row.sign_type || 'Yard Sign').trim(),
+          quantity: Math.max(1, Math.min(500, Number(row.quantity) || 1)),
+          assignedTeam: team,
+          locationLabel: (row.label || row.location_label || address).trim().slice(0, 200),
+          permissionStatus: (row.permission || 'Confirmed').trim(),
+          latitude: geo.latitude,
+          longitude: geo.longitude,
+          priority: (row.priority || defaultPriority).trim(),
+          notes: (row.notes || '').trim().slice(0, 1000),
+          placedAt: serverTimestamp(),
+          placedAtClient: Date.now(),
+          placedBy: localState.membership?.displayName || user.email,
+          createdByUid: user.uid,
+          collected: false,
+          collectedAt: null,
+          collectedAtClient: null,
+          collectedBy: null,
+          photoURL: null,
+          photoPath: null
+        });
+      });
+      await batch.commit();
+    }
+
+    els.bulkProgressLabel.textContent = `Imported ${successful.length} sign${successful.length === 1 ? '' : 's'}. ${rows.length - successful.length} failed.`;
+    els.bulkImportRunBtn.disabled = false;
+    els.bulkImportRunBtn.textContent = 'Done — close';
+    els.bulkImportRunBtn.onclick = closeBulkImport;
+  } catch (error) {
+    setFormStatus(friendlyError(error));
+    els.bulkImportRunBtn.disabled = false;
+    els.bulkImportRunBtn.textContent = 'Geocode & Import';
+  }
+}
+
+function appendBulkRow({ address, status, detail }) {
+  const row = document.createElement('div');
+  row.className = status === 'ok' ? 'row-ok' : 'row-fail';
+  const icon = status === 'ok' ? '✓' : '✗';
+  row.innerHTML = `${icon} <strong>${escapeHtml(address)}</strong><span class="row-detail">${escapeHtml(detail)}</span>`;
+  els.bulkImportResults.append(row);
+  els.bulkImportResults.scrollTop = els.bulkImportResults.scrollHeight;
+}
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 /* ---------- Stats & Lists ---------- */
 function renderStats() {
@@ -763,14 +1014,12 @@ function renderSigns() {
     const meta = fragment.querySelector('.sign-meta');
     const notes = fragment.querySelector('.sign-notes');
     const actions = fragment.querySelector('.sign-actions');
-
     title.textContent = `${sign.signType} • ${sign.quantity}`;
     subtitle.textContent = sign.locationLabel;
     const statusText = sign.collected ? 'Collected' : sign.priority === 'Urgent' ? 'Urgent Pickup' : 'Placed';
     const statusClass = sign.collected ? 'status-collected' : sign.priority === 'Urgent' ? 'status-urgent' : 'status-placed';
     statusPill.textContent = statusText;
     statusPill.className = `status-pill ${statusClass}`;
-
     if (sign.photoURL) {
       const wrap = fragment.querySelector('.sign-photo-wrap');
       const img = fragment.querySelector('.sign-photo-thumb');
@@ -780,7 +1029,6 @@ function renderSigns() {
         wrap.hidden = false;
       }
     }
-
     meta.innerHTML = [
       `Team: <strong>${sign.assignedTeam || 'Unassigned'}</strong>`,
       `Permission: <strong>${sign.permissionStatus || 'Unknown'}</strong>`,
@@ -789,7 +1037,6 @@ function renderSigns() {
       `Coordinates: <strong>${Number(sign.latitude).toFixed(5)}, ${Number(sign.longitude).toFixed(5)}</strong>`
     ].join('<br>');
     notes.textContent = sign.notes || 'No notes.';
-
     actions.append(button('Navigate', () => openNav(sign)));
     if (!sign.collected) actions.append(button('Mark Collected', () => markCollected(sign.id), 'primary-btn'));
     else actions.append(button('Restore', () => restoreSign(sign.id)));
@@ -808,7 +1055,6 @@ function ensureMap() {
     attribution: '&copy; OpenStreetMap contributors'
   }).addTo(map);
   localState.map = map;
-  // Turf layer added first so polygons sit under pins and route line.
   localState.turfLayer = L.layerGroup().addTo(map);
   localState.routeLayer = L.layerGroup().addTo(map);
   localState.markerLayer = L.layerGroup().addTo(map);
@@ -835,7 +1081,6 @@ function renderMap() {
   localState.routeLayer.clearLayers();
   renderTurfs();
   if (!localState.signs.length) return;
-
   const latlngs = [];
   localState.signs.forEach(sign => {
     if (!Number.isFinite(Number(sign.latitude)) || !Number.isFinite(Number(sign.longitude))) return;
@@ -850,7 +1095,6 @@ function renderMap() {
     marker.addTo(localState.markerLayer);
     latlngs.push([sign.latitude, sign.longitude]);
   });
-
   if (localState.route.length > 1) {
     const coords = localState.route
       .filter(s => Number.isFinite(Number(s.latitude)) && Number.isFinite(Number(s.longitude)))
@@ -859,15 +1103,10 @@ function renderMap() {
       L.polyline(coords, { color: '#fde68a', weight: 3, dashArray: '8 6' }).addTo(localState.routeLayer);
     }
   }
-
   if (!localState.hasFitToSigns && latlngs.length) {
     map.fitBounds(L.latLngBounds(latlngs).pad(0.2));
     localState.hasFitToSigns = true;
   }
-}
-
-function escapeHtml(str) {
-  return String(str ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 }
 
 /* ---------- Turfs ---------- */
@@ -927,17 +1166,14 @@ async function startDrawTurf() {
     }
     const code = localState.userProfile?.activeCampaignCode;
     if (!code) throw new Error('No campaign selected.');
-
     if (localState.activeDrawer) {
       try { localState.activeDrawer.disable(); } catch (_) {}
       localState.activeDrawer = null;
     }
-
     const drawer = new L.Draw.Polygon(map, { allowIntersection: false, showArea: false });
     localState.activeDrawer = drawer;
     drawer.enable();
     setFormStatus('Click the map to add turf corners. Click the first point (or double-click) to finish.');
-
     const onCreated = async (e) => {
       map.off(L.Draw.Event.CREATED, onCreated);
       localState.activeDrawer = null;
@@ -951,21 +1187,14 @@ async function startDrawTurf() {
       if (!team) { setFormStatus('Turf cancelled.'); return; }
       try {
         await withLoading('Saving turf...', () => addDoc(collection(db, 'campaigns', code, 'turfs'), {
-          name: name.slice(0, 80),
-          team: team.slice(0, 80),
-          coords,
-          createdBy: auth.currentUser.uid,
-          createdAt: serverTimestamp()
+          name: name.slice(0, 80), team: team.slice(0, 80), coords,
+          createdBy: auth.currentUser.uid, createdAt: serverTimestamp()
         }));
         setFormStatus(`Turf "${name}" saved.`);
-      } catch (err) {
-        setFormStatus(friendlyError(err));
-      }
+      } catch (err) { setFormStatus(friendlyError(err)); }
     };
     map.on(L.Draw.Event.CREATED, onCreated);
-  } catch (error) {
-    setFormStatus(friendlyError(error));
-  }
+  } catch (error) { setFormStatus(friendlyError(error)); }
 }
 
 async function deleteTurf(id) {
@@ -975,9 +1204,7 @@ async function deleteTurf(id) {
     if (!code) return;
     if (!confirm('Delete this turf? Signs already placed inside keep their team assignment.')) return;
     await deleteDoc(doc(db, 'campaigns', code, 'turfs', id));
-  } catch (error) {
-    setFormStatus(friendlyError(error));
-  }
+  } catch (error) { setFormStatus(friendlyError(error)); }
 }
 
 function pointInPolygon(lat, lng, polygon) {
@@ -1047,8 +1274,7 @@ async function optimizeRoute() {
   try {
     const open = sortRouteCandidates(localState.signs.filter(s => !s.collected && Number.isFinite(Number(s.latitude)) && Number.isFinite(Number(s.longitude))));
     if (!open.length) {
-      localState.route = [];
-      localState.routeDistanceMiles = 0;
+      localState.route = []; localState.routeDistanceMiles = 0;
       renderRoute(); renderMap();
       setFormStatus('No open signs to route.');
       return;
@@ -1061,7 +1287,6 @@ async function optimizeRoute() {
     let cursor;
     if (start) { cursor = start; }
     else { cursor = remaining.shift(); route.push(cursor); }
-
     while (remaining.length) {
       let bestIndex = 0, bestDistance = Infinity;
       remaining.forEach((c, i) => {
@@ -1072,18 +1297,14 @@ async function optimizeRoute() {
       route.push(next);
       cursor = next;
     }
-
     let distance = 0;
     for (let i = 1; i < route.length; i++) distance += haversineMiles(route[i-1], route[i]);
     if (start && route.length) distance += haversineMiles(start, route[0]);
-
     localState.route = route;
     localState.routeDistanceMiles = distance;
     renderRoute(); renderMap();
     setFormStatus(start ? 'Route built from your location.' : 'Route built.');
-  } catch (error) {
-    setFormStatus(friendlyError(error));
-  }
+  } catch (error) { setFormStatus(friendlyError(error)); }
 }
 
 function renderRoute() {
@@ -1145,6 +1366,459 @@ els.installBtn?.addEventListener('click', async () => {
   els.installBtn.hidden = true;
 });
 
+/* ---------- Help / Knowledge Base ---------- */
+const HELP_TOPICS = [
+  {
+    category: 'Getting Started',
+    title: 'What this app does',
+    keywords: 'overview welcome intro purpose campaign signs',
+    body: `
+      <p>Sign Locator Pro is a shared workspace for political campaigns to track every yard sign, banner, and roadside sign your team places, then recover them after election day.</p>
+      <p>The four things it does well:</p>
+      <ul>
+        <li><strong>Track placement</strong> — capture GPS, photo, team, and notes for every sign.</li>
+        <li><strong>Real-time sync</strong> — every volunteer sees the same data instantly.</li>
+        <li><strong>Optimize pickup</strong> — build a driving route to recover all the signs.</li>
+        <li><strong>Works offline</strong> — keep adding signs when you have no signal; they sync when you reconnect.</li>
+      </ul>
+    `
+  },
+  {
+    category: 'Getting Started',
+    title: 'Create your account',
+    keywords: 'sign up signup register account email password',
+    body: `
+      <p>Open the app and find the <strong>Account</strong> section in the left sidebar.</p>
+      <ol>
+        <li>Type your email address.</li>
+        <li>Type a password (at least 6 characters).</li>
+        <li>Type a display name (your real name works best — other volunteers will see it).</li>
+        <li>Click <strong>Sign Up</strong>.</li>
+      </ol>
+      <p>You'll get an email with a verification link. You can use the app immediately, but verifying confirms it's really you.</p>
+      <p>The "Role (new signup)" dropdown doesn't matter for sign-up itself — your role is determined by what campaign you create or join next.</p>
+    `
+  },
+  {
+    category: 'Getting Started',
+    title: 'Sign in and sign out',
+    keywords: 'sign in login logout signin signout',
+    body: `
+      <p><strong>To sign in:</strong> enter your email and password in the <strong>Account</strong> panel and click <strong>Sign In</strong>.</p>
+      <p><strong>To sign out:</strong> click <strong>Log Out</strong> at the bottom of the Account buttons. Your data stays in Firebase — signing out just clears this device.</p>
+      <p>If you're using the app in a private/incognito window, you'll need to sign in fresh every time. In a normal window, the app remembers you.</p>
+    `
+  },
+  {
+    category: 'Getting Started',
+    title: 'Reset a forgotten password',
+    keywords: 'forgot password reset',
+    body: `
+      <p>In the <strong>Account</strong> section, type your email address in the email field, then click <strong>Reset Password</strong>.</p>
+      <p>You'll get an email with a link. Click the link, choose a new password, and come back here to sign in with it.</p>
+      <p>The reset email can land in spam — check there if you don't see it within a minute.</p>
+    `
+  },
+
+  {
+    category: 'Campaigns',
+    title: 'What is a campaign?',
+    keywords: 'campaign workspace project',
+    body: `
+      <p>A campaign is your shared workspace. All signs, turfs, and members live inside one campaign. You join one campaign at a time.</p>
+      <p>You'll either <strong>create</strong> a campaign (if you're running it — you become its manager) or <strong>join</strong> a campaign someone else created (using the campaign code they share).</p>
+    `
+  },
+  {
+    category: 'Campaigns',
+    title: 'Create a campaign (you become manager)',
+    keywords: 'create new campaign manager start',
+    body: `
+      <p>In the <strong>Campaign</strong> panel:</p>
+      <ol>
+        <li>Type a campaign name (e.g. "Payne for Council 2026").</li>
+        <li>Type a short campaign code — lowercase letters, numbers, and hyphens only (e.g. <code>payne-2026</code>). This is what volunteers will type to join.</li>
+        <li>Click <strong>Create Campaign</strong>.</li>
+      </ol>
+      <p>You're now the campaign's <strong>manager</strong>. Share the campaign code with your volunteers via text, email, or Slack — anything works. They'll use it to join.</p>
+    `
+  },
+  {
+    category: 'Campaigns',
+    title: 'Join a campaign (volunteer)',
+    keywords: 'join volunteer code',
+    body: `
+      <p>Get the campaign code from your campaign manager. In the <strong>Campaign</strong> panel:</p>
+      <ol>
+        <li>Type the code into the <strong>Campaign code</strong> field.</li>
+        <li>You can leave the campaign name blank — it'll fill in automatically.</li>
+        <li>Click <strong>Join Campaign</strong>.</li>
+      </ol>
+      <p>Once joined, the dashboard, map, and signs all populate with the campaign's data.</p>
+    `
+  },
+  {
+    category: 'Campaigns',
+    title: 'Leave a campaign',
+    keywords: 'leave quit exit',
+    body: `
+      <p>Click the <strong>Leave</strong> button in the Campaign panel. You'll be asked to confirm.</p>
+      <p>Leaving doesn't delete any signs you placed — they stay with the campaign. It just removes you from the member list. You can join again later if you change your mind.</p>
+    `
+  },
+  {
+    category: 'Campaigns',
+    title: 'Manager vs volunteer roles',
+    keywords: 'role permission manager volunteer admin access',
+    body: `
+      <p><strong>Volunteers</strong> can:</p>
+      <ul>
+        <li>Add signs</li>
+        <li>Edit or delete signs they personally placed</li>
+        <li>Mark any sign as collected (or restore it)</li>
+        <li>Build pickup routes</li>
+        <li>Export data</li>
+      </ul>
+      <p><strong>Managers</strong> can do all of that, plus:</p>
+      <ul>
+        <li>Delete any sign (not just their own)</li>
+        <li>Clear all signs in the campaign</li>
+        <li>Create and delete turf zones</li>
+        <li>Delete the campaign</li>
+      </ul>
+      <p>The campaign creator automatically becomes the first manager. Promoting other volunteers to manager isn't in the UI yet — for now, only the original creator is the manager.</p>
+    `
+  },
+
+  {
+    category: 'Adding Signs',
+    title: 'Add one sign with the form',
+    keywords: 'add sign new place form single',
+    body: `
+      <p>In the <strong>Add a Sign</strong> panel, fill in:</p>
+      <ul>
+        <li><strong>Type</strong> — yard sign, large roadside, banner, etc.</li>
+        <li><strong>Quantity</strong> — how many signs at this one location.</li>
+        <li><strong>Assigned team</strong> — who's responsible (e.g. "North Route"). Optional.</li>
+        <li><strong>Location label</strong> — a friendly name like "Main &amp; Oak". Optional.</li>
+        <li><strong>Latitude / Longitude</strong> — required. Use the GPS button to auto-fill.</li>
+        <li><strong>Permission</strong> — Confirmed if you have homeowner sign-off, Pending if waiting, Public Right-of-Way for street easements.</li>
+        <li><strong>Priority</strong> — Normal, High, or Urgent. Used to prioritize the pickup route.</li>
+        <li><strong>Notes</strong> — anything worth remembering at pickup.</li>
+        <li><strong>Photo</strong> — optional but useful.</li>
+      </ul>
+      <p>Click <strong>Add Sign</strong>. The sign appears immediately on the map and in everyone's sign list.</p>
+    `
+  },
+  {
+    category: 'Adding Signs',
+    title: 'Use GPS to capture coordinates',
+    keywords: 'gps location current position coordinates',
+    body: `
+      <p>While standing at the sign location, click <strong>Use GPS</strong>. Your browser will ask for permission to use location — say yes.</p>
+      <p>The latitude and longitude fields fill in automatically with your current position (accurate to a few meters in good conditions).</p>
+      <p>If GPS doesn't work, see the troubleshooting topic "GPS not working".</p>
+    `
+  },
+  {
+    category: 'Adding Signs',
+    title: 'Bulk import from a spreadsheet',
+    keywords: 'bulk import csv addresses paste spreadsheet upload many',
+    body: `
+      <p>Click <strong>Bulk Import</strong> in the Tools section. A modal opens with a paste area.</p>
+      <p>You can paste either:</p>
+      <ul>
+        <li><strong>One address per line</strong> — easy mode. Uses the default team and priority you set in the modal.</li>
+        <li><strong>A CSV with headers</strong> — full control. Available columns: <code>address</code> (required), <code>team</code>, <code>quantity</code>, <code>priority</code>, <code>permission</code>, <code>type</code>, <code>label</code>, <code>notes</code>.</li>
+      </ul>
+      <p>The app uses OpenStreetMap to look up each address (about one second per address — be patient with long lists). You'll see a progress bar and a per-row success/fail list.</p>
+      <p>Successfully geocoded addresses are saved as signs in one batch at the end.</p>
+      <p><strong>Tip:</strong> include city and state in the address for best results — "123 Main St Norfolk VA" is much more accurate than "123 Main St".</p>
+    `
+  },
+  {
+    category: 'Adding Signs',
+    title: 'Attach a photo to a sign',
+    keywords: 'photo image picture upload camera capture',
+    body: `
+      <p>In the Add a Sign form, scroll to <strong>Photo (optional)</strong>. Click the file input.</p>
+      <p>On a phone, this opens your camera so you can take a fresh shot.</p>
+      <p>On a laptop, it opens a file picker.</p>
+      <p>Photos are compressed automatically before upload (full-resolution phone photos shrink to about 200–400 KB). The thumbnail appears on the sign card; clicking the thumbnail opens it full-size.</p>
+      <p>If you change your mind, click <strong>Remove photo</strong> before saving.</p>
+    `
+  },
+  {
+    category: 'Adding Signs',
+    title: 'Auto-fill team via turf zones',
+    keywords: 'turf zone auto assign team polygon area',
+    body: `
+      <p>If a manager has drawn turf zones on the map, the "Assigned team" field fills in automatically when you enter coordinates that fall inside a zone — but only if you haven't already typed a team name.</p>
+      <p>This saves time when bulk-importing or rapid-placing signs across an area divided among teams.</p>
+    `
+  },
+
+  {
+    category: 'Working with Signs',
+    title: 'Mark a sign as collected',
+    keywords: 'collect collected pickup recover',
+    body: `
+      <p>On any sign card, click <strong>Mark Collected</strong>. The card flips to a green "Collected" status, and the map pin turns green.</p>
+      <p>Anyone in the campaign can mark any sign collected — you don't have to have placed it yourself. This is intentional: pickup day is all-hands.</p>
+    `
+  },
+  {
+    category: 'Working with Signs',
+    title: 'Restore (uncollect) a sign',
+    keywords: 'restore uncollect mistake unmark',
+    body: `
+      <p>If you marked a sign collected by mistake, find it in the sign list and click <strong>Restore</strong>. It goes back to "Placed" or "Urgent Pickup" status.</p>
+    `
+  },
+  {
+    category: 'Working with Signs',
+    title: 'Search and filter signs',
+    keywords: 'search filter find',
+    body: `
+      <p>The search box at the top of the dashboard filters the sign list as you type. It searches across:</p>
+      <ul>
+        <li>Location label</li>
+        <li>Team name</li>
+        <li>Notes</li>
+        <li>Sign type</li>
+        <li>Who placed it</li>
+      </ul>
+      <p>Clearing the search box brings everything back.</p>
+    `
+  },
+  {
+    category: 'Working with Signs',
+    title: 'Delete a sign (manager only)',
+    keywords: 'delete remove erase manager',
+    body: `
+      <p>If you're a manager, every sign card has a red <strong>Delete</strong> button. Clicking it asks for confirmation and then permanently removes the sign and its photo (if any).</p>
+      <p>Volunteers don't see a Delete button — they can only edit signs they placed themselves.</p>
+    `
+  },
+
+  {
+    category: 'Routes',
+    title: 'Optimize a pickup route',
+    keywords: 'route pickup optimize path drive',
+    body: `
+      <p>Click <strong>Optimize Route</strong> in Tools.</p>
+      <p>The app builds a route across all signs that aren't yet collected, prioritizing Urgent &gt; High &gt; Normal. The route is shown as a numbered list and as a dashed yellow line on the map.</p>
+      <p>It uses a "nearest-neighbor" algorithm — fast but not perfect. For under ~20 signs the route is usually pretty close to optimal.</p>
+      <p>The total mileage is shown as a yellow badge in the dashboard topbar.</p>
+    `
+  },
+  {
+    category: 'Routes',
+    title: 'Start the route from your location',
+    keywords: 'route start gps current location',
+    body: `
+      <p>When you click Optimize Route, you'll see a confirmation popup asking whether to start from your current GPS location.</p>
+      <ul>
+        <li><strong>OK</strong> — the app gets your location and routes from there. Use this if you're about to leave HQ to go pick up signs.</li>
+        <li><strong>Cancel</strong> — the route starts from the highest-priority sign instead.</li>
+      </ul>
+    `
+  },
+
+  {
+    category: 'Map &amp; Turfs',
+    title: 'Reading the map (pin colors and turf overlays)',
+    keywords: 'map pin color legend turf zone',
+    body: `
+      <p>Pin colors:</p>
+      <ul>
+        <li><strong>Blue</strong> — sign is placed and waiting for pickup.</li>
+        <li><strong>Red</strong> — sign is placed and marked Urgent priority.</li>
+        <li><strong>Green</strong> — sign has been collected.</li>
+      </ul>
+      <p>Click any pin to open a popup with the location label, sign type, team, and a Navigate link that opens Google Maps.</p>
+      <p>Colored translucent shapes are turf zones drawn by managers. Each turf has a tooltip showing its name and assigned team.</p>
+    `
+  },
+  {
+    category: 'Map &amp; Turfs',
+    title: 'Draw a turf zone (manager only)',
+    keywords: 'draw turf zone polygon manager territory',
+    body: `
+      <p>Managers see a "Turf Zones" panel in the sidebar. Click <strong>Draw New Turf</strong>.</p>
+      <ol>
+        <li>Click on the map to drop the first corner of your turf polygon.</li>
+        <li>Continue clicking to add more corners.</li>
+        <li>Click the first corner again (or double-click anywhere) to finish.</li>
+        <li>Type a name for the turf (e.g. "North Side").</li>
+        <li>Type the team that owns this turf.</li>
+      </ol>
+      <p>The turf appears as a colored translucent overlay on the map. New signs placed inside the polygon will auto-fill that team name.</p>
+    `
+  },
+  {
+    category: 'Map &amp; Turfs',
+    title: 'Delete a turf',
+    keywords: 'delete turf remove zone',
+    body: `
+      <p>In the Turf Zones panel, each turf has a red <strong>Delete</strong> button. Click it and confirm.</p>
+      <p>Deleting a turf doesn't change any signs that were already placed inside — they keep whatever team they were assigned at placement time.</p>
+    `
+  },
+
+  {
+    category: 'Data',
+    title: 'Export to CSV or JSON',
+    keywords: 'export csv json download backup spreadsheet',
+    body: `
+      <p>Two export buttons in Tools:</p>
+      <ul>
+        <li><strong>Export CSV</strong> — opens cleanly in Excel or Google Sheets. Use this for end-of-cycle reports.</li>
+        <li><strong>Export JSON</strong> — full structured backup including all turfs and route data. Use this if you want to archive the campaign.</li>
+      </ul>
+      <p>Both include every sign — placed, collected, every detail. The download starts immediately.</p>
+    `
+  },
+  {
+    category: 'Data',
+    title: '"Clear All Signs" — what it does',
+    keywords: 'clear delete all wipe reset',
+    body: `
+      <p>Manager-only. Deletes <strong>every sign in the campaign</strong>, including their photos in storage. There's no undo — once you confirm, it's gone.</p>
+      <p>Use this only when starting a new cycle or if you imported test data and want a clean slate.</p>
+      <p><strong>Tip:</strong> export a JSON backup first, just in case.</p>
+    `
+  },
+
+  {
+    category: 'Install &amp; Offline',
+    title: 'Install on your phone (PWA)',
+    keywords: 'install pwa home screen mobile app',
+    body: `
+      <p>The app can install like a native app, with its own icon on your home screen.</p>
+      <p><strong>iPhone (Safari):</strong> tap the Share button → "Add to Home Screen".</p>
+      <p><strong>Android (Chrome):</strong> tap the three-dot menu → "Install app" or "Add to Home screen".</p>
+      <p>Once installed, opening the app is one tap. It runs full-screen with no browser bar, and works offline if you've signed in at least once.</p>
+    `
+  },
+  {
+    category: 'Install &amp; Offline',
+    title: 'Use the app offline',
+    keywords: 'offline no signal sync queue',
+    body: `
+      <p>If you lose signal in the field, you can keep using the app:</p>
+      <ul>
+        <li>Adding signs still works — they save locally and sync when you reconnect.</li>
+        <li>Marking signs collected still works.</li>
+        <li>The map background tiles you've already loaded stay cached.</li>
+      </ul>
+      <p>Photo uploads and GPS still need the actual hardware (camera, GPS chip), but they don't need internet.</p>
+      <p>Tiles for areas you haven't viewed yet won't load until you're back online.</p>
+    `
+  },
+
+  {
+    category: 'Troubleshooting',
+    title: 'GPS not working',
+    keywords: 'gps location permission error not working',
+    body: `
+      <p>Most common causes:</p>
+      <ul>
+        <li><strong>You denied permission.</strong> Click the lock icon in your browser's address bar and re-enable Location for this site, then refresh.</li>
+        <li><strong>Indoor / weak signal.</strong> GPS needs sky view. Step outside or near a window.</li>
+        <li><strong>Browser doesn't support it.</strong> Use Chrome, Safari, Firefox, or Edge — recent versions all support GPS.</li>
+        <li><strong>HTTP instead of HTTPS.</strong> GPS only works on secure sites. The deployed app should always be HTTPS.</li>
+      </ul>
+    `
+  },
+  {
+    category: 'Troubleshooting',
+    title: 'Photo upload failed',
+    keywords: 'photo upload error fail size large',
+    body: `
+      <p>If you see "photo upload failed" after saving a sign, try:</p>
+      <ul>
+        <li><strong>Smaller image.</strong> The limit is 5 MB after compression. The app shrinks photos automatically but very large originals can still hit the cap.</li>
+        <li><strong>Reconnect.</strong> If you were offline, the sign was saved but the photo couldn't upload. Take the photo again with signal.</li>
+        <li><strong>Storage not enabled.</strong> If your campaign manager hasn't set up Firebase Storage yet, photos won't upload. Tell them to check the README.</li>
+      </ul>
+      <p>The sign itself saves either way — only the photo is at risk. You can always delete the sign and re-add it with the photo later.</p>
+    `
+  },
+  {
+    category: 'Troubleshooting',
+    title: 'Can\'t sign in / "permission denied" errors',
+    keywords: 'permission denied auth domain unauthorized error',
+    body: `
+      <p>If sign-up or sign-in silently fails, the most likely cause is that your campaign hasn't authorized this URL in Firebase yet.</p>
+      <p>Tell your campaign manager: "Add this URL to Firebase Authentication → Settings → Authorized domains." They can copy the URL from your address bar.</p>
+      <p>Other causes: wrong password (use Reset Password), or the email already has an account (use Sign In, not Sign Up).</p>
+    `
+  },
+  {
+    category: 'Troubleshooting',
+    title: 'App appears stuck or black',
+    keywords: 'black screen frozen stuck cache refresh hard reload',
+    body: `
+      <p>This is almost always a stale-cache problem from an earlier visit.</p>
+      <p><strong>Try in order:</strong></p>
+      <ol>
+        <li><strong>Hard refresh.</strong> Ctrl+Shift+R (Cmd+Shift+R on Mac). Forces the browser to bypass its cache.</li>
+        <li><strong>Open in incognito / private window.</strong> If it works there, your regular browser has stale cache.</li>
+        <li><strong>Clear site data.</strong> Open DevTools (F12) → Application tab → Storage → "Clear site data". Then close and re-open the tab.</li>
+        <li><strong>Try a different browser.</strong> If the problem follows you across browsers, the campaign URL itself might be down — contact the campaign manager.</li>
+      </ol>
+    `
+  }
+];
+
+function helpHaystack(t) {
+  return `${t.title} ${t.category} ${t.keywords || ''} ${t.body.replace(/<[^>]+>/g, ' ')}`.toLowerCase();
+}
+
+function highlightMatches(html, query) {
+  if (!query) return html;
+  const safe = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(${safe})(?![^<]*>)`, 'gi');
+  return html.replace(re, '<mark>$1</mark>');
+}
+
+function renderHelpTopics(query) {
+  const q = (query || '').trim().toLowerCase();
+  const filtered = q ? HELP_TOPICS.filter(t => helpHaystack(t).includes(q)) : HELP_TOPICS;
+  els.helpSearchCount.textContent = q
+    ? `${filtered.length} topic${filtered.length === 1 ? '' : 's'} match`
+    : `${HELP_TOPICS.length} topics`;
+  if (!filtered.length) {
+    els.helpContent.innerHTML = '<div class="empty-state">No topics match. Try simpler search words like "photo", "sign up", or "route".</div>';
+    return;
+  }
+  const grouped = {};
+  filtered.forEach(t => {
+    if (!grouped[t.category]) grouped[t.category] = [];
+    grouped[t.category].push(t);
+  });
+  els.helpContent.innerHTML = Object.entries(grouped).map(([cat, topics]) => `
+    <div class="help-category">
+      <h3>${cat}</h3>
+      ${topics.map(t => `
+        <details class="help-topic"${q ? ' open' : ''}>
+          <summary>${highlightMatches(escapeHtml(t.title), q)}</summary>
+          <div class="help-body">${highlightMatches(t.body, q)}</div>
+        </details>
+      `).join('')}
+    </div>
+  `).join('');
+}
+
+function openHelp() {
+  els.helpModal.hidden = false;
+  els.helpSearch.value = '';
+  renderHelpTopics('');
+  setTimeout(() => els.helpSearch?.focus(), 50);
+}
+function closeHelp() { els.helpModal.hidden = true; }
+
 /* ---------- Event wiring ---------- */
 els.signUpBtn.addEventListener('click', signUp);
 els.signInBtn.addEventListener('click', signIn);
@@ -1157,6 +1831,11 @@ els.useGpsBtn.addEventListener('click', useGps);
 els.addSignBtn.addEventListener('click', addSign);
 els.optimizeBtn.addEventListener('click', optimizeRoute);
 els.exportBtn.addEventListener('click', exportData);
+els.exportCsvBtn?.addEventListener('click', exportCsv);
+els.bulkImportBtn?.addEventListener('click', openBulkImport);
+els.bulkImportClose?.addEventListener('click', closeBulkImport);
+els.bulkImportCancelBtn?.addEventListener('click', closeBulkImport);
+els.bulkImportRunBtn?.addEventListener('click', runBulkImport);
 els.refreshBtn.addEventListener('click', () => subscribeToCampaignSigns());
 els.seedBtn.addEventListener('click', seedDemoSigns);
 els.clearBtn.addEventListener('click', clearCampaignSigns);
@@ -1168,29 +1847,41 @@ els.latitude.addEventListener('change', maybeAutoAssignTurf);
 els.longitude.addEventListener('change', maybeAutoAssignTurf);
 els.photoLightboxClose?.addEventListener('click', closeLightbox);
 els.photoLightbox?.addEventListener('click', e => { if (e.target === els.photoLightbox) closeLightbox(); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && els.photoLightbox && !els.photoLightbox.hidden) closeLightbox(); });
-
-/* ---------- Auth observer ---------- */
-onAuthStateChanged(auth, async user => {
-  localState.user = user;
-  els.logoutBtn.hidden = !user;
-  disableInteractiveActions(false);
-  unsubAll();
-  if (!user) {
-    localState.userProfile = null;
-    localState.membership = null;
-    localState.signs = [];
-    localState.route = [];
-    localState.routeDistanceMiles = 0;
-    localState.hasFitToSigns = false;
-    localState.turfs = [];
-    removePendingPhoto();
-    renderAll();
-    return;
+els.helpBtn?.addEventListener('click', openHelp);
+els.helpClose?.addEventListener('click', closeHelp);
+els.helpModal?.addEventListener('click', e => { if (e.target === els.helpModal) closeHelp(); });
+els.helpSearch?.addEventListener('input', e => renderHelpTopics(e.target.value));
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if (els.photoLightbox && !els.photoLightbox.hidden) closeLightbox();
+    else if (els.helpModal && !els.helpModal.hidden) closeHelp();
+    else if (els.bulkImportModal && !els.bulkImportModal.hidden) closeBulkImport();
   }
-  subscribeToProfile(user);
-  setAuthStatus(`Signed in as ${user.email}${user.emailVerified ? '' : ' (unverified)'}.`);
 });
+
+/* ---------- Auth observer (guarded) ---------- */
+if (auth) {
+  onAuthStateChanged(auth, async user => {
+    localState.user = user;
+    els.logoutBtn.hidden = !user;
+    disableInteractiveActions(false);
+    unsubAll();
+    if (!user) {
+      localState.userProfile = null;
+      localState.membership = null;
+      localState.signs = [];
+      localState.route = [];
+      localState.routeDistanceMiles = 0;
+      localState.hasFitToSigns = false;
+      localState.turfs = [];
+      removePendingPhoto();
+      renderAll();
+      return;
+    }
+    subscribeToProfile(user);
+    setAuthStatus(`Signed in as ${user.email}${user.emailVerified ? '' : ' (unverified)'}.`);
+  });
+}
 
 /* ---------- Service worker ---------- */
 if ('serviceWorker' in navigator) {

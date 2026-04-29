@@ -26,6 +26,7 @@
           <h1>Sign Locator Pro</h1>
           <p>Place. Track. Recover.</p>
         </div>
+        <button id="helpBtn" class="help-btn" aria-label="Open help" title="How to use this app">?</button>
       </div>
 
       <section class="panel" id="authPanel">
@@ -133,6 +134,8 @@
         <div class="panel-head"><h2>Tools</h2></div>
         <div class="button-grid">
           <button id="optimizeBtn">Optimize Route</button>
+          <button id="bulkImportBtn">Bulk Import</button>
+          <button id="exportCsvBtn">Export CSV</button>
           <button id="exportBtn">Export JSON</button>
           <button id="refreshBtn">Refresh</button>
           <button id="seedBtn">Load Demo Signs</button>
@@ -190,6 +193,68 @@
   <div id="photoLightbox" class="lightbox" hidden>
     <button class="lightbox-close" id="photoLightboxClose" aria-label="Close">&times;</button>
     <img id="photoLightboxImg" alt="Sign photo" />
+  </div>
+
+  <!-- Bulk Import Modal -->
+  <div id="bulkImportModal" class="modal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>Bulk Import Signs</h2>
+        <button class="modal-close" id="bulkImportClose" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="tiny-note">Paste a list of addresses (one per line) or a full CSV. Addresses will be looked up automatically — about one per second to respect the geocoding service. For 50 addresses, expect about a minute.</p>
+        <details class="help-inline">
+          <summary>CSV format examples</summary>
+          <p><strong>Simplest — one address per line:</strong></p>
+          <pre>123 Main St, Norfolk VA
+456 Oak Ave, Virginia Beach VA
+789 Pine Rd, Chesapeake VA</pre>
+          <p><strong>Full CSV with headers (use these column names):</strong></p>
+          <pre>address,team,quantity,priority,permission,notes
+123 Main St Norfolk VA,North Route,3,Normal,Confirmed,Front lawn
+456 Oak Ave Virginia Beach VA,South Route,1,Urgent,Pending,Confirm with owner</pre>
+          <p><strong>Available column names:</strong> <code>address</code> (required), <code>team</code>, <code>quantity</code>, <code>priority</code> (Normal/High/Urgent), <code>permission</code> (Confirmed/Pending/Public Right-of-Way/Unknown), <code>type</code> (Yard Sign/Large Roadside/Banner/Bandit Sign/A-Frame), <code>notes</code>, <code>label</code>.</p>
+        </details>
+        <label>Paste CSV here<textarea id="bulkImportText" rows="10" placeholder="123 Main St, Norfolk VA&#10;456 Oak Ave, Virginia Beach VA"></textarea></label>
+        <div class="field-row two-col">
+          <label>Default team (used if not in CSV)<input id="bulkDefaultTeam" type="text" placeholder="Unassigned" /></label>
+          <label>Default priority
+            <select id="bulkDefaultPriority">
+              <option>Normal</option>
+              <option>High</option>
+              <option>Urgent</option>
+            </select>
+          </label>
+        </div>
+        <div id="bulkImportProgress" class="bulk-progress" hidden>
+          <div class="progress-bar"><div id="bulkProgressFill" class="progress-fill"></div></div>
+          <p id="bulkProgressLabel" class="tiny-note">Geocoding...</p>
+        </div>
+        <div id="bulkImportResults" class="bulk-results" hidden></div>
+        <div class="button-grid">
+          <button id="bulkImportRunBtn" class="primary-btn">Geocode &amp; Import</button>
+          <button id="bulkImportCancelBtn">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Help / Knowledge Base Modal -->
+  <div id="helpModal" class="modal" hidden>
+    <div class="modal-card modal-card-lg">
+      <div class="modal-head">
+        <h2>How to Use Sign Locator Pro</h2>
+        <button class="modal-close" id="helpClose" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body help-body-wrap">
+        <div class="help-search-row">
+          <input id="helpSearch" type="search" placeholder="Search topics — try 'photo', 'sign up', 'route', 'manager'..." />
+          <span id="helpSearchCount" class="tiny-note"></span>
+        </div>
+        <div id="helpContent" class="help-content"></div>
+      </div>
+    </div>
   </div>
 
   <template id="signCardTemplate">
