@@ -1,0 +1,8 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "hijB1TaPSkrHlI686K0bm"
+uri = "file://exports/political-sign-locator.zip"
+type = "unspecified"
+title = "political-sign-locator.zip"
