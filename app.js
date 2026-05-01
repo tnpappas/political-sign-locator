@@ -219,6 +219,7 @@ function friendlyError(err) {
     'auth/invalid-email': 'That email address looks off.',
     'auth/user-not-found': 'No account with that email.',
     'auth/wrong-password': 'Wrong password.',
+    'auth/invalid-credential': 'Email or password is wrong, or no account exists yet. Use Sign Up to create one.',
     'auth/email-already-in-use': 'An account with that email already exists.',
     'auth/weak-password': 'Password needs at least 6 characters.',
     'auth/too-many-requests': 'Too many attempts. Wait a moment and try again.',
